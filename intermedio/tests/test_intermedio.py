@@ -677,3 +677,26 @@ def test_una_clave_de_otro_intermedio_no_sirve(cliente, cliente_cifrado):
     publica = cliente_cifrado.get('/clave-publica').json()['clave_publica']
     cliente.get('/clave-publica')  # este genera la suya, distinta
     assert _alta_cifrada(cliente, publica).status_code == 400
+
+
+def test_trae_cifrada_la_clave_de_un_servidor_existente(cliente_cifrado, panel, clave_b64):
+    from provisioner import cifrado
+    cuerpo = json.dumps({
+        'id': 5, 'odoo': {'url': 'https://cliente.odoo.com', 'db': '', 'user': 'soporte', 'api_key': 'clave-vieja'},
+        'link_secret_sha256': HUELLA}).encode()
+    cliente_cifrado.post('/equipo', content=cuerpo, headers=firmar(cuerpo))
+    respuesta = cliente_cifrado.post('/equipo/5/clave-cifrada', content=b'', headers=firmar(b''))
+    assert respuesta.status_code == 200, respuesta.text
+    cifrada = respuesta.json()['api_key_cifrada']
+    assert 'clave-vieja' not in respuesta.text
+    privada = cifrado.cargar(clave_b64)
+    assert cifrado.descifrar(privada, cifrada, PROD, 5) == 'clave-vieja'
+    # Y sirve para recrear el servidor sin la clave.
+    cuerpo = json.dumps({'id': 5, 'odoo': {'url': 'https://cliente.odoo.com', 'db': '', 'user': 'soporte',
+                                           'api_key_cifrada': cifrada},
+                         'link_secret_sha256': HUELLA}).encode()
+    assert cliente_cifrado.post('/equipo', content=cuerpo, headers=firmar(cuerpo)).status_code == 200
+
+
+def test_traer_clave_de_un_servicio_inexistente(cliente_cifrado):
+    assert cliente_cifrado.post('/equipo/77/clave-cifrada', content=b'', headers=firmar(b'')).status_code == 400

@@ -175,6 +175,26 @@ def asegurar_clave(config, panel):
         return privada
 
 
+def clave_cifrada_del_servidor(config, panel, origen, conexion_id):
+    """La clave de API que ya usa un servidor del equipo, cifrada para Odoo.
+
+    Para los servidores creados antes de que Odoo guardara las claves: la clave
+    está en las variables del servicio y no sale de acá en claro. Se devuelve
+    cifrada para ese origen y esa línea, igual que la cifraría Odoo.
+    """
+    servicio = _nombre(config, origen, conexion_id, 'equipo')
+    if not panel.existe_servicio(config.proyecto, servicio):
+        raise ValueError('El servicio %s no existe.' % servicio)
+    datos = panel.leer('services.app.inspectService', projectName=config.proyecto,
+                       serviceName=servicio) or {}
+    claves = [l.split('=', 1)[1] for l in (datos.get('env') or '').splitlines()
+              if l.startswith('ODOO_API_KEY=')]
+    if not claves or not claves[0].strip():
+        raise ValueError('El servicio %s no tiene clave de API.' % servicio)
+    publica = cifrado.publica_pem(asegurar_clave(config, panel))
+    return {'api_key_cifrada': cifrado.cifrar(publica, claves[0].strip(), origen, conexion_id)}
+
+
 def crear_o_actualizar(config, panel, origen, datos, perfil='cliente'):
     conexion_id = int(datos['id'])
     odoo = datos['odoo']
@@ -407,6 +427,19 @@ def armar_app(config=None, panel=None):
             return _falla(error)
         return JSONResponse({'clave_publica': cifrado.publica_pem(privada)})
 
+    async def traer_clave(request):
+        origen, _cuerpo, error = await _verificar(request, config)
+        if error:
+            return error
+        try:
+            resultado = await run_in_threadpool(
+                clave_cifrada_del_servidor, config, panel, origen, int(request.path_params['conexion_id']))
+        except ValueError as error:
+            return _error('Pedido inválido: %s' % error, 400)
+        except ErrorEasypanel as error:
+            return _falla(error)
+        return JSONResponse(resultado)
+
     async def enlace(request):
         origen, cuerpo, error = await _verificar(request, config)
         if error:
@@ -447,4 +480,5 @@ def armar_app(config=None, panel=None):
         Route('/equipo/{conexion_id:int}/base', base, methods=['POST']),
         Route('/equipo/{conexion_id:int}/enlace', enlace, methods=['POST']),
         Route('/clave-publica', clave_publica, methods=['GET']),
+        Route('/equipo/{conexion_id:int}/clave-cifrada', traer_clave, methods=['POST']),
     ])
