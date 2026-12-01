@@ -590,3 +590,72 @@ def test_nuevo_enlace_rechaza_huellas_raras_y_servicios_inexistentes(cliente, pa
         assert cliente.post('/equipo/9/enlace', content=pedido, headers=firmar(pedido)).status_code == 400
     pedido = json.dumps({'link_secret_sha256': 'b' * 64}).encode()
     assert cliente.post('/equipo/99/enlace', content=pedido, headers=firmar(pedido)).status_code == 400
+
+
+# --- Claves de API guardadas cifradas en Odoo --------------------------------
+
+def _clave_privada_b64():
+    import base64
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    privada = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = privada.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                serialization.NoEncryption())
+    return base64.b64encode(pem).decode()
+
+
+@pytest.fixture(scope='module')
+def clave_b64():
+    return _clave_privada_b64()
+
+
+@pytest.fixture
+def cliente_cifrado(panel, monkeypatch, clave_b64):
+    monkeypatch.setattr(modulo, '_saludable', lambda host: True)
+    config = Config({
+        'EASYPANEL_URL': 'http://panel', 'EASYPANEL_TOKEN': 'token-panel',
+        'MCP_IMAGE': 'ghcr.io/wansoft-tech/mcp-cliente:0.2.1', 'MCP_DOMAIN': 'mcp.wansoft.tech',
+        'ORIGENES': '%s c %s\n%s s %s' % (PROD, SECRETO_PROD, STAGING, SECRETO_STAGING),
+        'CLAVE_PRIVADA_B64': clave_b64,
+    })
+    return TestClient(armar_app(config, panel))
+
+
+def _alta_cifrada(cliente, publica, base_id=5, cifrada_para=PROD, origen=PROD, secreto=SECRETO_PROD):
+    from provisioner import cifrado
+    cuerpo = json.dumps({
+        'id': base_id,
+        'odoo': {'url': 'https://cliente.odoo.com', 'db': '', 'user': 'soporte',
+                 'api_key_cifrada': cifrado.cifrar(publica, 'clave-real', cifrada_para, 5)},
+        'link_secret_sha256': HUELLA}).encode()
+    return cliente.post('/equipo', content=cuerpo, headers=firmar(cuerpo, origen=origen, secreto=secreto))
+
+
+def test_clave_publica(cliente_cifrado, cliente):
+    respuesta = cliente_cifrado.get('/clave-publica')
+    assert respuesta.status_code == 200
+    assert 'BEGIN PUBLIC KEY' in respuesta.json()['clave_publica']
+    assert cliente.get('/clave-publica').status_code == 404
+
+
+def test_alta_con_la_clave_cifrada(cliente_cifrado, panel):
+    publica = cliente_cifrado.get('/clave-publica').json()['clave_publica']
+    respuesta = _alta_cifrada(cliente_cifrado, publica)
+    assert respuesta.status_code == 200, respuesta.text
+    assert _env_de(panel, 'ce-5')['ODOO_API_KEY'] == 'clave-real'
+
+
+def test_la_clave_cifrada_no_sirve_para_otro_odoo_ni_otra_linea(cliente_cifrado, panel):
+    publica = cliente_cifrado.get('/clave-publica').json()['clave_publica']
+    # Staging manda el texto cifrado de producción.
+    respuesta = _alta_cifrada(cliente_cifrado, publica, origen=STAGING, secreto=SECRETO_STAGING)
+    assert respuesta.status_code == 400
+    # Otra línea.
+    respuesta = _alta_cifrada(cliente_cifrado, publica, base_id=6)
+    assert respuesta.status_code == 400
+    assert 'ce-6' not in panel.servicios
+
+
+def test_sin_clave_privada_no_acepta_cifradas(cliente, cliente_cifrado):
+    publica = cliente_cifrado.get('/clave-publica').json()['clave_publica']
+    assert _alta_cifrada(cliente, publica).status_code == 400

@@ -26,6 +26,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from . import cifrado
 from .easypanel import Easypanel, ErrorEasypanel
 
 _logger = logging.getLogger('provisioner')
@@ -47,6 +48,8 @@ class Config:
         self.dominio = entorno['MCP_DOMAIN']
         self.proyecto = entorno.get('MCP_PROJECT', 'clientes-mcp')
         self.origenes = self._origenes(entorno['ORIGENES'])
+        # Opcional: sin ella no se pueden usar claves de API guardadas cifradas.
+        self.clave_privada = cifrado.cargar(entorno.get('CLAVE_PRIVADA_B64'))
 
     @staticmethod
     def _origenes(texto):
@@ -138,6 +141,11 @@ def _encender_y_desplegar(config, panel, servicio):
 def crear_o_actualizar(config, panel, origen, datos, perfil='cliente'):
     conexion_id = int(datos['id'])
     odoo = datos['odoo']
+    if not odoo.get('api_key') and odoo.get('api_key_cifrada'):
+        if perfil != 'equipo' or config.clave_privada is None:
+            raise ValueError('Este intermedio no acepta claves de API cifradas.')
+        odoo = dict(odoo, api_key=cifrado.descifrar(
+            config.clave_privada, odoo['api_key_cifrada'], origen, conexion_id))
     servicio = _nombre(config, origen, conexion_id, perfil)
     host = '%s.%s' % (servicio, config.dominio)
     variables = {
@@ -353,6 +361,12 @@ def armar_app(config=None, panel=None):
             return _falla(error)
         return JSONResponse(resultado)
 
+    async def clave_publica(request):
+        # Es pública: Odoo la pide para cifrar las claves de API que guarda.
+        if config.clave_privada is None:
+            return _error('Este intermedio no tiene clave para cifrar.', 404)
+        return JSONResponse({'clave_publica': cifrado.publica_pem(config.clave_privada)})
+
     async def enlace(request):
         origen, cuerpo, error = await _verificar(request, config)
         if error:
@@ -392,4 +406,5 @@ def armar_app(config=None, panel=None):
         Route('/equipo/{conexion_id:int}/reiniciar', reinicio, methods=['POST']),
         Route('/equipo/{conexion_id:int}/base', base, methods=['POST']),
         Route('/equipo/{conexion_id:int}/enlace', enlace, methods=['POST']),
+        Route('/clave-publica', clave_publica, methods=['GET']),
     ])
