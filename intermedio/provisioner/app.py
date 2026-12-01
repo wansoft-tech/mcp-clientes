@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import urllib.request
 
@@ -50,6 +51,8 @@ class Config:
         self.origenes = self._origenes(entorno['ORIGENES'])
         # Opcional: sin ella no se pueden usar claves de API guardadas cifradas.
         self.clave_privada = cifrado.cargar(entorno.get('CLAVE_PRIVADA_B64'))
+        # El servicio del propio intermedio en Easypanel, donde guarda su clave.
+        self.servicio_propio = entorno.get('PROVISIONER_SERVICE', 'provisioner')
 
     @staticmethod
     def _origenes(texto):
@@ -138,14 +141,48 @@ def _encender_y_desplegar(config, panel, servicio):
     panel.escribir('services.app.deployService', projectName=config.proyecto, serviceName=servicio)
 
 
+_CANDADO_CLAVE = threading.Lock()
+
+
+def asegurar_clave(config, panel):
+    """La clave privada del intermedio: la generada y guardada la primera vez.
+
+    Si no vino en las variables, la busca en las variables guardadas del propio
+    servicio (otra réplica pudo haberla generado) y, si tampoco está, la genera
+    y la agrega ahí. No vuelve a desplegar: el proceso la tiene en memoria y el
+    próximo arranque la lee de las variables. Si no la puede guardar, no la usa:
+    una clave que se pierde en el próximo reinicio dejaría inservibles las
+    claves de API cifradas con ella.
+    """
+    with _CANDADO_CLAVE:
+        if config.clave_privada is not None:
+            return config.clave_privada
+        datos = panel.leer('services.app.inspectService', projectName=config.proyecto,
+                           serviceName=config.servicio_propio) or {}
+        lineas = [l for l in (datos.get('env') or '').splitlines() if l.strip()]
+        guardada = [l.split('=', 1)[1] for l in lineas if l.startswith('CLAVE_PRIVADA_B64=')]
+        if guardada and guardada[0].strip():
+            config.clave_privada = cifrado.cargar(guardada[0])
+            return config.clave_privada
+        privada, texto = cifrado.generar()
+        lineas = [l for l in lineas if not l.startswith('CLAVE_PRIVADA_B64=')]
+        lineas.append('CLAVE_PRIVADA_B64=%s' % texto)
+        panel.escribir('services.app.updateEnv', projectName=config.proyecto,
+                       serviceName=config.servicio_propio, env='\n'.join(lineas))
+        _logger.info('Se generó la clave para cifrar y se guardó en las variables de %s.',
+                     config.servicio_propio)
+        config.clave_privada = privada
+        return privada
+
+
 def crear_o_actualizar(config, panel, origen, datos, perfil='cliente'):
     conexion_id = int(datos['id'])
     odoo = datos['odoo']
     if not odoo.get('api_key') and odoo.get('api_key_cifrada'):
-        if perfil != 'equipo' or config.clave_privada is None:
-            raise ValueError('Este intermedio no acepta claves de API cifradas.')
+        if perfil != 'equipo':
+            raise ValueError('Las claves de API cifradas son solo para las bases del equipo.')
         odoo = dict(odoo, api_key=cifrado.descifrar(
-            config.clave_privada, odoo['api_key_cifrada'], origen, conexion_id))
+            asegurar_clave(config, panel), odoo['api_key_cifrada'], origen, conexion_id))
     servicio = _nombre(config, origen, conexion_id, perfil)
     host = '%s.%s' % (servicio, config.dominio)
     variables = {
@@ -363,9 +400,12 @@ def armar_app(config=None, panel=None):
 
     async def clave_publica(request):
         # Es pública: Odoo la pide para cifrar las claves de API que guarda.
-        if config.clave_privada is None:
-            return _error('Este intermedio no tiene clave para cifrar.', 404)
-        return JSONResponse({'clave_publica': cifrado.publica_pem(config.clave_privada)})
+        # La primera vez, el intermedio genera su clave y la guarda.
+        try:
+            privada = await run_in_threadpool(asegurar_clave, config, panel)
+        except ErrorEasypanel as error:
+            return _falla(error)
+        return JSONResponse({'clave_publica': cifrado.publica_pem(privada)})
 
     async def enlace(request):
         origen, cuerpo, error = await _verificar(request, config)

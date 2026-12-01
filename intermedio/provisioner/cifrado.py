@@ -10,14 +10,16 @@ número de la línea. El intermedio solo lo usa si coinciden con quien lo manda
 y con la línea que pide: una copia de staging no puede usar el texto cifrado de
 producción para levantar un servidor contra la base de un cliente.
 
-RSA-OAEP con SHA-256. La clave privada llega en CLAVE_PRIVADA_B64: el PEM
-completo en base64, en una sola línea.
+RSA-OAEP con SHA-256. La clave privada vive en CLAVE_PRIVADA_B64, en las
+variables del propio intermedio en Easypanel: el PEM completo en base64, en una
+sola línea. Si no está, el intermedio la genera la primera vez que Odoo la
+necesita y la guarda él mismo ahí: no hay que hacer nada a mano.
 """
 import base64
 import json
 
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 _RELLENO = padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
 
@@ -28,6 +30,14 @@ def cargar(texto_b64):
         return None
     pem = base64.b64decode(texto_b64.strip())
     return serialization.load_pem_private_key(pem, password=None)
+
+
+def generar():
+    """Una clave privada nueva y su texto para CLAVE_PRIVADA_B64."""
+    privada = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    pem = privada.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                serialization.NoEncryption())
+    return privada, base64.b64encode(pem).decode()
 
 
 def publica_pem(privada):

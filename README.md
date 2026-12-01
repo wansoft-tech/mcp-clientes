@@ -110,16 +110,16 @@ El servidor de cada persona y el intermedio no cambian: Odoo calcula la clave
 del enlace a partir de `PUERTA_ODOO_SECRETO` y la puerta la vuelve a calcular
 para reenviar. Nadie la ve ni la guarda.
 
-### Claves de API cifradas (intermedio 0.2.7)
+### Claves de API cifradas (intermedio 0.2.8)
 
-Si el intermedio tiene `CLAVE_PRIVADA_B64` (el PEM de una clave RSA privada, en
-base64 en una línea), publica su clave pública en `GET /clave-publica` y Odoo
-guarda cifrada la clave de API de cada base del equipo. Así «Crear o actualizar
-servidor» no la vuelve a pedir. Lo cifrado lleva el origen y la línea: el
+Odoo guarda cifrada la clave de API de cada base del equipo, así «Crear o
+actualizar servidor» no la vuelve a pedir. La cifra con la clave pública del
+intermedio (`GET /clave-publica`). Lo cifrado lleva el origen y la línea: el
 intermedio lo rechaza si lo manda otro Odoo (por ejemplo, la copia de staging) o
-si es para otra línea. Para generar la clave:
+si es para otra línea.
 
-    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 | base64 -w0
-
-Guardala también fuera de Easypanel: si se pierde, las claves cifradas en Odoo
-dejan de servir y hay que volver a cargarlas.
+**No hay que configurar nada.** La primera vez que Odoo pide la clave pública,
+el intermedio genera su clave privada y la guarda él mismo en sus variables de
+Easypanel (`CLAVE_PRIVADA_B64`, en el servicio `PROVISIONER_SERVICE`, por
+defecto `provisioner`). Si se borra esa variable, las claves guardadas en Odoo
+dejan de servir y hay que volver a cargarlas una vez.

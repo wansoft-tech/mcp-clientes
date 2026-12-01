@@ -631,11 +631,28 @@ def _alta_cifrada(cliente, publica, base_id=5, cifrada_para=PROD, origen=PROD, s
     return cliente.post('/equipo', content=cuerpo, headers=firmar(cuerpo, origen=origen, secreto=secreto))
 
 
-def test_clave_publica(cliente_cifrado, cliente):
+def test_clave_publica(cliente_cifrado):
     respuesta = cliente_cifrado.get('/clave-publica')
     assert respuesta.status_code == 200
     assert 'BEGIN PUBLIC KEY' in respuesta.json()['clave_publica']
-    assert cliente.get('/clave-publica').status_code == 404
+
+
+def test_sin_clave_la_genera_y_la_guarda_una_sola_vez(cliente, panel):
+    panel.envs['provisioner'] = 'EASYPANEL_TOKEN=x\nORIGENES=y'
+    primera = cliente.get('/clave-publica')
+    assert primera.status_code == 200, primera.text
+    env = panel.envs['provisioner']
+    assert 'EASYPANEL_TOKEN=x' in env and 'ORIGENES=y' in env
+    assert env.count('CLAVE_PRIVADA_B64=') == 1
+    segunda = cliente.get('/clave-publica')
+    assert segunda.json() == primera.json()
+    assert panel.procedimientos().count('services.app.updateEnv') == 1
+
+
+def test_usa_la_clave_ya_guardada_por_otra_replica(cliente, panel, clave_b64, cliente_cifrado):
+    panel.envs['provisioner'] = 'CLAVE_PRIVADA_B64=%s' % clave_b64
+    assert cliente.get('/clave-publica').json() == cliente_cifrado.get('/clave-publica').json()
+    assert 'services.app.updateEnv' not in panel.procedimientos()
 
 
 def test_alta_con_la_clave_cifrada(cliente_cifrado, panel):
@@ -656,6 +673,7 @@ def test_la_clave_cifrada_no_sirve_para_otro_odoo_ni_otra_linea(cliente_cifrado,
     assert 'ce-6' not in panel.servicios
 
 
-def test_sin_clave_privada_no_acepta_cifradas(cliente, cliente_cifrado):
+def test_una_clave_de_otro_intermedio_no_sirve(cliente, cliente_cifrado):
     publica = cliente_cifrado.get('/clave-publica').json()['clave_publica']
+    cliente.get('/clave-publica')  # este genera la suya, distinta
     assert _alta_cifrada(cliente, publica).status_code == 400
