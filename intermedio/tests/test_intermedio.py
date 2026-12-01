@@ -564,3 +564,29 @@ def test_si_no_puede_encender_despliega_igual(cliente, panel, monkeypatch):
     respuesta = cliente.post('/equipo/7/reiniciar', content=cuerpo, headers=firmar(cuerpo))
     assert respuesta.status_code == 200, respuesta.text
     assert panel.procedimientos()[-1] == 'services.app.deployService'
+
+
+def test_nuevo_enlace_cambia_solo_la_huella(cliente, panel):
+    cuerpo = json.dumps({
+        'id': 9, 'odoo': {'url': 'https://cliente.odoo.com', 'db': '', 'user': 'soporte', 'api_key': 'k'},
+        'link_secret_sha256': HUELLA}).encode()
+    cliente.post('/equipo', content=cuerpo, headers=firmar(cuerpo))
+    antes = _env_de(panel, 'ce-9')
+    nueva = 'b' * 64
+    pedido = json.dumps({'link_secret_sha256': nueva}).encode()
+    respuesta = cliente.post('/equipo/9/enlace', content=pedido, headers=firmar(pedido))
+    assert respuesta.status_code == 200, respuesta.text
+    assert respuesta.json()['host'] == 'ce-9.mcp.wansoft.tech'
+    despues = _env_de(panel, 'ce-9')
+    assert despues['MCP_LINK_SECRET_SHA256'] == nueva
+    assert despues['ODOO_API_KEY'] == antes['ODOO_API_KEY']
+    assert despues['ODOO_URL'] == antes['ODOO_URL']
+    assert panel.procedimientos()[-1] == 'services.app.deployService'
+
+
+def test_nuevo_enlace_rechaza_huellas_raras_y_servicios_inexistentes(cliente, panel):
+    for huella in ('corta', 'z' * 64, 'b' * 64 + '\nODOO_YOLO=true'):
+        pedido = json.dumps({'link_secret_sha256': huella}).encode()
+        assert cliente.post('/equipo/9/enlace', content=pedido, headers=firmar(pedido)).status_code == 400
+    pedido = json.dumps({'link_secret_sha256': 'b' * 64}).encode()
+    assert cliente.post('/equipo/99/enlace', content=pedido, headers=firmar(pedido)).status_code == 400

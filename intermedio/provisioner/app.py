@@ -244,6 +244,33 @@ def cambiar_base(config, panel, origen, conexion_id, url, db=None):
     return {'servicio': servicio, 'url': url.rstrip('/')}
 
 
+def cambiar_enlace(config, panel, origen, conexion_id, huella):
+    """Cambia la clave del link del servidor del equipo, sin tocar la clave de API.
+
+    El link se muestra una sola vez y no se guarda: si se pierde, hasta ahora
+    había que recrear el servidor cargando de nuevo la clave de API. Esto
+    reemplaza solo MCP_LINK_SECRET_SHA256 y vuelve a desplegar. El link
+    anterior deja de funcionar.
+    """
+    huella = str(huella or '').strip().lower()
+    if len(huella) != 64 or any(c not in '0123456789abcdef' for c in huella):
+        raise ValueError('La huella del link tiene que ser un SHA-256 en hexadecimal.')
+    servicio = _nombre(config, origen, conexion_id, 'equipo')
+    if not panel.existe_servicio(config.proyecto, servicio):
+        raise ValueError('El servicio %s no existe.' % servicio)
+    datos = panel.leer('services.app.inspectService', projectName=config.proyecto,
+                       serviceName=servicio) or {}
+    lineas = [l for l in (datos.get('env') or '').splitlines() if l.strip()]
+    if not any(l.startswith('MCP_LINK_SECRET_SHA256=') for l in lineas):
+        raise ValueError('El servicio %s no tiene la configuración esperada.' % servicio)
+    lineas = [l for l in lineas if not l.startswith('MCP_LINK_SECRET_SHA256=')]
+    lineas.append('MCP_LINK_SECRET_SHA256=%s' % huella)
+    panel.escribir('services.app.updateEnv', projectName=config.proyecto,
+                   serviceName=servicio, env='\n'.join(lineas))
+    _encender_y_desplegar(config, panel, servicio)
+    return {'servicio': servicio, 'host': '%s.%s' % (servicio, config.dominio)}
+
+
 def eliminar(config, panel, origen, conexion_id, perfil='cliente'):
     servicio = _nombre(config, origen, conexion_id, perfil)
     if panel.existe_servicio(config.proyecto, servicio):
@@ -326,6 +353,21 @@ def armar_app(config=None, panel=None):
             return _falla(error)
         return JSONResponse(resultado)
 
+    async def enlace(request):
+        origen, cuerpo, error = await _verificar(request, config)
+        if error:
+            return error
+        try:
+            datos = json.loads(cuerpo)
+            resultado = await run_in_threadpool(
+                cambiar_enlace, config, panel, origen, int(request.path_params['conexion_id']),
+                datos['link_secret_sha256'])
+        except (ValueError, KeyError, TypeError) as error:
+            return _error('Pedido inválido: %s' % error, 400)
+        except ErrorEasypanel as error:
+            return _falla(error)
+        return JSONResponse(resultado)
+
     async def nivel(request):
         origen, cuerpo, error = await _verificar(request, config)
         if error:
@@ -349,4 +391,5 @@ def armar_app(config=None, panel=None):
         Route('/equipo/{conexion_id:int}', una('equipo'), methods=['GET', 'DELETE']),
         Route('/equipo/{conexion_id:int}/reiniciar', reinicio, methods=['POST']),
         Route('/equipo/{conexion_id:int}/base', base, methods=['POST']),
+        Route('/equipo/{conexion_id:int}/enlace', enlace, methods=['POST']),
     ])
